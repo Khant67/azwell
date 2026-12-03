@@ -5,6 +5,13 @@ const db      = require('../db');
 const { requireAuth } = require('./auth');
 const mailer = require('../mailer');
 
+// Product lookup by brand slug OR brand display name + product name (trim/case-insensitive)
+const PRODUCT_LOOKUP_SQL = `SELECT p.id, p.brand, p.name, p.stock FROM products p
+       LEFT JOIN brands b ON b.slug = p.brand
+     WHERE (LOWER(TRIM(p.brand)) = LOWER(TRIM(?1)) OR LOWER(TRIM(b.display_name)) = LOWER(TRIM(?1)))
+       AND TRIM(p.name) = TRIM(?2) AND p.active = 1
+     LIMIT 1`;
+
 const router = express.Router();
 
 function softAuth(req, _res, next) {
@@ -107,10 +114,10 @@ router.post('/', requireAuth, (req, res) => {
 
   const total = subtotal + deliveryFee - discount - loanDiscount;
 
-  // Look up products by (brand, name) — case-insensitive on brand
-  const productLookup = db.prepare(
-    "SELECT id, brand, name, stock FROM products WHERE LOWER(brand) = LOWER(?) AND name = ? AND active = 1"
-  );
+  // Look up products by (brand, name). The cart sends the brand's display name
+  // (e.g. "SANTA SALE", "Q+A") while products.brand stores the slug ("santa-sale", "qa"),
+  // so match either one, ignoring case and stray spaces.
+  const productLookup = db.prepare(PRODUCT_LOOKUP_SQL);
 
   // Stock check (before transaction)
   for (const it of cleanItems) {
@@ -246,9 +253,7 @@ router.post('/:id/cancel', requireAuth, (req, res) => {
       db.prepare('UPDATE orders SET status = ? WHERE id = ?').run('cancelled', order.id);
       // Try to restock products
       for (const it of items) {
-        const prod = db.prepare(
-          "SELECT id FROM products WHERE LOWER(brand) = LOWER(?) AND name = ? AND active = 1"
-        ).get(it.brand, it.product_name);
+        const prod = db.prepare(PRODUCT_LOOKUP_SQL).get(it.brand, it.product_name);
         if (prod) {
           db.prepare('UPDATE products SET stock = stock + ? WHERE id = ?').run(it.quantity, prod.id);
         }
